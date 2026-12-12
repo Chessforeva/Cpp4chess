@@ -1,5 +1,8 @@
 // dllmain.cpp : Defines the entry point for the DLL application.
-#include "pch.h"
+//#include "pch.h"
+// 12.2026 recompiled on GCC
+#include <string.h>
+#include <windows.h>
 
 #include "u64_chess.h"
 
