@@ -29,6 +29,17 @@ char filename[2048], resname[2048];
 #include "c1_chess.h"
 #include "c1_chess_pgn.h"
 
+// converts TCHAR* to char*, never writes more than size bytes
+static void tchar2char( const _TCHAR *from, char *to, int size )
+{
+#ifdef UNICODE
+	if( WideCharToMultiByte( CP_ACP, 0, from, -1, to, size, NULL, NULL )==0 ) to[0]=0;
+#else
+	strncpy( to, from, size-1 );
+#endif
+	to[size-1]=0;
+}
+
 int _tmain(int argc, _TCHAR* argv[])
 {
 	//c1_samples();
@@ -36,7 +47,7 @@ int _tmain(int argc, _TCHAR* argv[])
 
 	if(argc<2)
 		{
-		printf("Chess logic processing utility v1.1, 2014-2016\n\n");
+		printf("Chess logic processing utility v1.2, 2014-2026\n\n");
 		printf("Creates a browsable web-page from pgn-file (optional sorting by rounds)\n");
 		printf("or creates a txt-file of all boards and moves for chess games from pgn-file\n\n");
 		printf("usage: c1_chess <pgn file(s) to parse> [options]\n");
@@ -60,7 +71,7 @@ int _tmain(int argc, _TCHAR* argv[])
 		}
 	else
 		{
-		char *p, *w, c, *b, *sp;
+		char *p, c, *b, *sp;
 		char a[1024];			// to convert TCHAR* to char*
 
 		int i,k,l,fcount=0;
@@ -68,11 +79,7 @@ int _tmain(int argc, _TCHAR* argv[])
 
 		for(i=1;i<argc;i++)
 			{
-			for( c=1, b=a, w=(char *)argv[i]; c!=0;)		//convert
-				{
-				c = *(w++); w++;	// TCHAR is 2 bytes wide, ignore second byte
-				*(b++)=c;
-				}
+			tchar2char( argv[i], a, sizeof(a) );
 
 			if(a[0]=='/')
 				{
@@ -105,13 +112,9 @@ int _tmain(int argc, _TCHAR* argv[])
 
 		for(i=1;i<argc;i++)
 			{
-			if(argv[i][0]!='/')
+			if(argv[i][0]!=_T('/'))
 				{
-				for(p=filename, w=(char *)argv[i], c=1; c!=0; )
-					{
-					c=*(w++); w++;	// TCHAR is 2 bytes wide, ignore second byte
-					*(p++)=c;
-					}
+				tchar2char( argv[i], filename, sizeof(filename)-8 );
 				b = filename;
 				l = strlen(b);
 				for(k=l-1; k>=0; k--)
@@ -122,17 +125,14 @@ int _tmain(int argc, _TCHAR* argv[])
 				if(k>=0) *(p)=0;
 				else p= filename;
 				sp = p;
+				int room = (int)(sizeof(filename)-8-(sp-filename));	// left for the file name
 
 				WIN32_FIND_DATA fd;
 				HANDLE h = FindFirstFile(argv[i],&fd);
 				for(;h != INVALID_HANDLE_VALUE;)
 					{
-					for(p=sp, w=(char *)fd.cFileName, c=1; c!=0; )
-							{
-							c=*(w++); w++;	// TCHAR is 2 bytes wide, ignore second byte
-							*(p++)=c;
-							}
-					if(sp[0] != '.')
+					tchar2char( fd.cFileName, sp, room );
+					if(sp[0] != '.' && !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
 					{
 					printf("%s\n",filename);
 					strcpy(resname,filename);
@@ -173,6 +173,12 @@ int _tmain(int argc, _TCHAR* argv[])
 					}
 
 					if(FindNextFile(h, &fd) == FALSE) break;
+					}
+				if(h != INVALID_HANDLE_VALUE) FindClose(h);
+				else
+					{
+					tchar2char( argv[i], a, sizeof(a) );
+					printf("No files found: %s\n", a);
 					}
 				}
 

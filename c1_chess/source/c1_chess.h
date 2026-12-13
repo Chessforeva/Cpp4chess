@@ -19,14 +19,14 @@ static char *c1_chess_sFEN = (char *)"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN
 	*c1_chess_S = (char *)" KQRBNPkqrbnp\0",
 	*c1_chess_Sw = (char *)"KQRBNP\0", *c1_chess_Sb = (char *)"kqrbnp\0",
 	*c1_chess_m = (char *)"O0KQRBN\0", *c1_chess_cs = (char *)"KQkq\0",
-	*c1_chess_OO = (char *)"0-0\0", *c1_chess_OOO = (char *)"0-0-0\0";
+	*c1_chess_OO = (char *)"O-O\0", *c1_chess_OOO = (char *)"O-O-O\0";
 
 class c1_chess {				// ------------------[start of c1_chess class]
 
 	static const int Pe=0, Pwk=1, Pwq=2, Pwr=3, Pwb=4, Pwn=5, Pwp=6,
 						Pbk=7, Pbq=8, Pbr=9, Pbb=10, Pbn=11, Pbp=12;
-	static const int MAX_moves_hist = 300*2;		// buffer size will be for 300 moves history
-	static const int MAX_possible_moves = 100;		// buffer size for possible next moves
+	static const int MAX_moves_hist = 500*2;		// history of 500 moves, older are dropped
+	static const int MAX_possible_moves = 256;		// maximum of legal chess moves is 218
 
 public:
 
@@ -51,7 +51,7 @@ public:
 		for(int i=0;;i++)
 		{
 			char c = s[i];
-			if(isDigit(c)) r=(r*10)+(c-'0');
+			if(isDigit(c)) { if(r<100000000) r=(r*10)+(c-'0'); }
 			else break;
 		}
 		return r;
@@ -104,11 +104,14 @@ public:
 		char cs[4];	// castling-statuses before the move
 		int ep;		// en-passant pre-information for unmake
 	} hist[MAX_moves_hist];
-	int mc;			// move counter
+	int mc;			// count of moves in history
+	int mn0;		// half-moves played before the starting position
+	char sFEN0[128];	// FEN of the starting position
 
 	bool isWhite( char p ) { return ( isAlpha(p) ? indexOfchar(c1_chess_Sw,p)>=0 : (p>0 && p<Pbk)); };
 	bool isBlack( char p ) { return ( isAlpha(p) ? indexOfchar(c1_chess_Sb,p)>=0 : (p>Pwp)); };
 	int pcI( char p ) { return indexOfchar(c1_chess_S,p); };
+	int moveNr() { return ((mn0+mc)>>1)+1; };	// current move number
 	int sq2i( char *sq ) { return ((sq[1]-'1')<<3) + (sq[0]-'a'); };
 	void i2sq( int i, char *sq ) { sq[0]=('a'+(i&7)); sq[1]=('1'+(i>>3)); };
 
@@ -117,47 +120,75 @@ public:
     int iY(int i) { return (i>>3); };
 
 
+	void clearBoard() {
+		int i;
+		for(i=0;i<64;i++) B[i]=0;
+		for(i=0;i<4;i++) cs[i]=0;
+		sm=1; ep=-1; gc=0; mc=0; mn0=0; X=0; Y=0;
+		sFEN0[0]=0;
+	};
+
 	bool setFEN( char *pos ) {            /* sets position by FEN, returns false on error */
 
-    int i, j, y=7, x=0;
+	int i=0, j, x=0, y=7;
 	char c;
-	for(i=0;i<64;i++) B[i]=0;
+	clearBoard();
 
-	for(i=0;;i++)
-	{
-	c = pos[i];
-	if(c==' ') break;
-	if(c==0) return false;
-	if(c!='/')
+	for(;;i++)		// pieces
 		{
-		if(isDigit(c)) x+=(c-'1');
-		else if(isAlpha(c)) B[(y<<3)+x]=c;
-		if(x>6) { x=0; y--; } else x++;
+		c = pos[i];
+		if(c==' ') break;
+		if(c==0) return false;
+		if(c=='/')
+			{
+			if(y>0) { y--; x=0; }
+			}
+		else if(c>='1' && c<='8') x+=(c-'0');
+		else
+			{
+			if(indexOfchar(c1_chess_S,c)<=0 || x>7) return false;
+			B[(y<<3)+x]=c; x++;
+			}
+		if(x>8) return false;
 		}
-	}
-	c = pos[++i];
+	while(pos[i]==' ') i++;
+
+	c = pos[i];		// side to move
+	if(c!='w' && c!='b') return false;
 	sm = (c=='w'?1:-1);
-    cs[0]=cs[1]=cs[2]=cs[3]=0;
-	for(i+=2;;i++)
-	{
-	c = pos[i];
-	if(c==' ') break;
-	if(c==0) return false;
-	j=indexOfchar(c1_chess_cs,c);
-	if(j>=0) cs[j]=1;
-	}
-	c = pos[++i];
-	ep = ((c!=0 && c!='-' ) ? sq2i(&c) : -1 );
-	mc = 0;
-	for(int q=0;;i++)
-	{
-	c = pos[i];
-	if(c==0) return true;
-	if(c==' ') q++;
-	else if(q>1) break;
-	}
-	mc = ((toUInt(&pos[i])-1)<<1)+(sm<0?1:0);	// simply ignores garbage in hist
-    moveGen();
+	i++;
+	while(pos[i]==' ') i++;
+
+	for(;pos[i]!=0 && pos[i]!=' ';i++)		// castlings
+		{
+		j=indexOfchar(c1_chess_cs,pos[i]);
+		if(j>=0) cs[j]=1;
+		}
+	while(pos[i]==' ') i++;
+
+	// drop castling rights if king or rook is not on its place
+	if(B[4]!='K') cs[0]=cs[1]=0;
+	if(B[60]!='k') cs[2]=cs[3]=0;
+	if(B[7]!='R') cs[0]=0;
+	if(B[0]!='R') cs[1]=0;
+	if(B[63]!='r') cs[2]=0;
+	if(B[56]!='r') cs[3]=0;
+
+	c = pos[i];		// en-passant square
+	if(c>='a' && c<='h' && pos[i+1]==(sm>0?'6':'3')) ep = sq2i(&pos[i]);
+	while(pos[i]!=0 && pos[i]!=' ') i++;
+	while(pos[i]==' ') i++;
+
+	while(pos[i]!=0 && pos[i]!=' ') i++;	// half-move clock is not used
+	while(pos[i]==' ') i++;
+
+	int n = toUInt(&pos[i]);		// full move number
+	if(n<1) n=1;
+	if(n>9999) n=9999;
+	mn0 = ((n-1)<<1)+(sm<0?1:0);
+
+	getFEN( sFEN0 );
+	moveGen();
 	return true;
     };
 
@@ -193,7 +224,7 @@ public:
 	s[i++]=' ';
 	s[i++]='0';
 	s[i++]=' ';
-	toString((mc>>1)+1,&s[i]);
+	toString(moveNr(),&s[i]);
     };
 
 
@@ -218,7 +249,8 @@ public:
 
 	void push_genml(int f, int t, char p, char c, char z, int k)
 	{
-		glist *o = &genml[gc++];
+		if(gc>=MAX_possible_moves) return;		// only for impossible positions
+	glist *o = &genml[gc++];
 		(*o).f = f; (*o).t = t; (*o).p = p;
 		(*o).c = c; (*o).z = z; (*o).k = k;
 	};
@@ -238,6 +270,7 @@ public:
 								/* move from square to square, promoted piece,
                                  check-mate sign, castling sign */
     char z = B[f];
+	if(gc>MAX_possible_moves-4) return;
     if(r>0)
 		{
 		push_genml( f,t,'Q',0,z,k);
@@ -389,7 +422,7 @@ public:
 			cc=( isCheck() ? 0 : 1 );
 			for(y=1;y<3;y++)
 				B[e1+(d*y)]=0;
-			if(cc>0) addmove(e1,e1+(d<<1),0,x+1);
+			if(cc>0) addmove(e1,e1+(d*2),0,x+1);
 			}
 		}
 	};
@@ -399,9 +432,11 @@ public:
 		int i=0;
 		for(;i<64;i++) B[i]=(*f).B[i];
 		sm=(*f).sm;
+	mn0=(*f).mn0+(*f).mc;
+	sFEN0[0]=0;
 		for(i=0;i<4;i++) cs[i]=(*f).cs[i];
 		ep=(*f).ep;
-		gc = 0; mc = 0;
+		gc = 0; mc = 0; X = 0; Y = 0;
 	};
 
 	void moveg1(int ch) {	/* ch=0 first generate, ch=1 for faster checkmate detection only */
@@ -448,60 +483,66 @@ public:
 
 	int i=0;
 	glist *o = &genml[k];
-    if( (*o).k>0) setString( s, ((*o).k>1 ? c1_chess_OOO : c1_chess_OO ) );
+    if( (*o).k>0)
+		{
+		setString( s, ((*o).k>1 ? c1_chess_OOO : c1_chess_OO ) );
+		i=lenOfString(s);
+		}
 	else
 		{
 		char c=toUpper( B[(*o).f] );
 		if(c!='P') s[i++]=c;
 		i2sq( (*o).f, &s[i] ); i+=2;
-		s[i++] = ( (B[(*o).t]!=0 || ep==(*o).t) ? 'x':'-' );
+		s[i++] = ( (B[(*o).t]!=0 || (c=='P' && ep==(*o).t)) ? 'x':'-' );
 		i2sq( (*o).t, &s[i] ); i+=2;
 		if((*o).p!=0) { s[i++]='='; s[i++]=(*o).p; }
-		if((*o).c!=0) s[i++]=(*o).c;
-		s[i]=0;
 		}
+	if((*o).c!=0) s[i++]=(*o).c;
+	s[i]=0;
     };
 
-	void I2short( int k, char *s ) {      /* short notated move Nf3 */
+	void I2short( int k, char *s ) {      /* short notated move Nf3 (standard SAN) */
 
-    char m[12];
-	I2long(k,m);
+	int i=0;
 	glist *o = &genml[k];
-    if((*o).k>0) setString( s, m );
+	if((*o).k>0)
+		{
+		setString( s, ((*o).k>1 ? c1_chess_OOO : c1_chess_OO ) );
+		i=lenOfString(s);
+		}
 	else
 		{
-		char z=(*o).z;
-		int ps=((z=='p' || z=='P')? 0 : 1);
-		int q,w;
-		for(q=0;q<2;q++)
-		{
-		int t=0;
-		for(int i=0;i<gc;i++)
+		int f=(*o).f, t=(*o).t;
+		char pc=toUpper( (*o).z );
+		bool capture = ( B[t]!=0 || (pc=='P' && ep==t) );
+		if(pc!='P')
 			{
-			glist *u = &genml[i];
-			int fo=(*o).f, to=(*o).t, fu=(*u).f, tu=(*u).t;
-
-			if(B[fo]==B[fu])
-			{
-			if(q==0 && iY(fo)==iY(fu) && to==tu) t++;
-			if(q==1 && iX(fo)==iX(fu) && (to==tu || (ps==0 && iX(fo)==iX(fo))) ) t++;
+			bool other=false, sameFile=false, sameRank=false;
+			for(int j=0;j<gc;j++)		// can another same piece go there?
+				{
+				glist *u = &genml[j];
+				if((*u).f!=f && (*u).t==t && (*u).z==(*o).z)
+					{
+					other=true;
+					if(iX((*u).f)==iX(f)) sameFile=true;
+					if(iY((*u).f)==iY(f)) sameRank=true;
+					}
+				}
+			s[i++]=pc;
+			if(other)
+				{
+				if(!sameFile) s[i++]=('a'+iX(f));
+				else if(!sameRank) s[i++]=('1'+iY(f));
+				else { i2sq(f,&s[i]); i+=2; }
+				}
 			}
-			}
-		if(t<2)
-			{
-			if(q==0 && ps>0) m[ps+0]=' ';
-			if(q==1) m[ps+1]=' ';
-			}
+		else if(capture) s[i++]=('a'+iX(f));
+		if(capture) s[i++]='x';
+		i2sq(t,&s[i]); i+=2;
+		if((*o).p!=0) { s[i++]='='; s[i++]=(*o).p; }
 		}
-		if(ps==0)
-			{
-			m[ps+1]=' ';
-			if(iX((*o).f)==iX((*o).t)) m[ps+3]=' ';
-			else m[ps+4]=' ';
-			}
-		m[ps+2]=' ';
-		for(q=0,w=0; q<1 || s[q-1]!=0; w++) if( m[w]!=' ' ) s[q++]=m[w];
-		}
+	if((*o).c!=0) s[i++]=(*o).c;
+	s[i]=0;
     };
 
 	void sPrintGenMoves(char *outp_str) {          /* prepares generated moves for printing*/
@@ -511,10 +552,10 @@ public:
     for(int k=0;k<gc;k++)
 		{
 		I2short /*I2long*/ (k,m);
-		for(int q=0;q<1 || m[q-1]!=0;) p[i++] = m[q++];
-		p[i-1] = ',';
+		if(k>0) p[i++] = ',';
+		for(int q=0;m[q]!=0;q++) p[i++] = m[q];
 		}
-	p[i-1] = 0;
+	p[i] = 0;
     };
 
 	//------------------------- [ end of move generation ]------------------------
@@ -603,6 +644,11 @@ public:
 
     glist *o = &genml[k];
 
+	if(mc>=MAX_moves_hist)		// history is full, forget the oldest move
+		{
+		for(int j=1;j<mc;j++) hist[j-1]=hist[j];
+		mc--; mn0++;
+		}
 	hlist *h = &hist[mc++];
 	(*h).m.f = (*o).f; (*h).m.t = (*o).t; (*h).m.p = (*o).p;
 	(*h).m.z = (*o).z; (*h).m.c = (*o).c;  (*h).m.k = (*o).k;
@@ -624,6 +670,11 @@ public:
     if((*o).f==e1) { cs[0+x]=0; cs[1+x]=0; }
     if((*o).f==h1 || (*o).t==h1) cs[0+x]=0;
     if((*o).f==a1 || (*o).t==a1) cs[1+x]=0;
+	// rook captured on its home square: the opponent loses that castling
+	if((*o).t==7)  cs[0]=0;
+	if((*o).t==0)  cs[1]=0;
+	if((*o).t==63) cs[2]=0;
+	if((*o).t==56) cs[3]=0;
     if((*o).k>0)
 		{
 		if((*o).k==1) { B[h1-2]=B[h1]; B[h1]=0; cs[0+x]=0; }
@@ -662,7 +713,10 @@ public:
 
     int uci2I( char *u ) {         /* locates k in genlist by given uci move e2e4 e1g1 a7a8q */
 
-    int f=sq2i( &u[0] ), t=sq2i( &u[2] ), r=-1;
+    int r=-1;
+	for(int j=0;j<4;j++)		// must be two squares
+		if(j&1 ? (u[j]<'1' || u[j]>'8') : (u[j]<'a' || u[j]>'h')) return -1;
+    int f=sq2i( &u[0] ), t=sq2i( &u[2] );
     char p = ( isAlpha(u[4]) ? toUpper(u[4]) : 0);
     for(int i=0;r<0 && i<gc;i++)
 		{
@@ -686,22 +740,22 @@ public:
 		s[5] = 0;
     };
 
-	void uciMoves( char *us ) {     /* processes list of uci moves, fxmpl. "e2e4 e7e5 g1f3\0" */
-
-	int i=0, j=0;
-	char p = 0;
-	for(;i<1 || p!=0;i++)
+	bool uciMoves( char *us ) {     /* processes list of uci moves, fxmpl. "e2e4 e7e5 g1f3\0" */
+									/* stops and returns false at the first illegal move */
+	int i=0;
+	for(;;)
 		{
-		p = us[i];
-		if( ((p==' ') || (p==0)) && (i>j) )
-			{
-			moveGen();
-			int k=uci2I( &us[j] );
-			if(k>=0) mkmove(k);
-			j = i+1;
-			}
+		while(us[i]==' ') i++;
+		if(us[i]==0) break;
+		int j=i;
+		while(us[i]!=0 && us[i]!=' ') i++;
+		moveGen();
+		int k = ((i-j==4 || i-j==5) ? uci2I( &us[j] ) : -1);
+		if(k<0) return false;
+		mkmove(k);
 		}
 	moveGen();
+	return true;
 	};
 
 	void hist2uci( char *s ) {       /* history to uci move list */
@@ -713,13 +767,14 @@ public:
 		m2uci( &hist[k], &s[i] );
 		for(;s[i]!=0;i++);
 		}
+	s[i]=0;
     };
 
 	void hist2pgn( char *s ) {       /* history to pgn of short notated moves */
 
 	int i=0,r=0;
 	c1_chess B2;
-	B2.setFEN( c1_chess_sFEN );
+	B2.setFEN( sFEN0[0]!=0 ? sFEN0 : c1_chess_sFEN );
     for(int n=0; r>=0 && n<mc; n++)
 		{
 		hlist *h = &hist[n];
@@ -732,60 +787,87 @@ public:
 			}
 		if(r>=0)
 			{
-			if(B2.sm>0)
+			if(n>0) s[i++]=' ';
+			if(B2.sm>0 || n==0)
 				{
-				if(n>0) s[i++]=' ';
-				toString( (B2.mc>>1)+1, &s[i] );
+				toString( B2.moveNr(), &s[i] );
 				for(;s[i]!=0;i++);
 				s[i++]='.';
+				if(B2.sm<0) { s[i++]='.'; s[i++]='.'; }
 				}
-			else s[i++]=' ';
 			B2.I2short(r,&s[i]);
 			for(;s[i]!=0;i++);
 			B2.mkmove(r);
 			}
 		}
+	s[i]=0;
     };
 
-	int movestr2I( char *s ) {      /* finds index of chess move from given string, a dumb way */
+	/* finds index of chess move from given string, such as "Nf3", "exd5", "a8=N",
+	   "O-O", "e2e4", "Ng1-f3". Returns -1 if not found or ambiguous. */
+	int movestr2I( char *s ) {
 
-    int k=-1;
-	int fx=-1, fy=-1, tx=-1, ty=-1;
-	char p=0,c;
-	for(int j=0;s[j]!=0;j++)
+	char m[16];
+	int n=0, k;
+	for(int j=0; s[j]!=0; j++)		// keep only the meaningful characters
 		{
-		c=s[j];
-		if(j==0) p=( indexOfchar(c1_chess_m,c)<0 ? 'P': c );
-		if(c>='a' && c<='h')
-			{
-			if(fx<0) fx=c-'a';
-			else if(tx<0) tx=c-'a';
-			}
-		if(c>='0' && c<='8')
-			{
-			if(fy<0) fy=c-'1';
-			else if(ty<0) ty=c-'1';
-			}
+		char c=s[j];
+		if(c=='0') c='O';
+		if(indexOfchar((char *)"+#!?x=:- \t\r\n",c)>=0) continue;
+		if(n>=15) return -1;
+		m[n++]=c;
 		}
-	if(tx<0 && fx>=0) { tx = fx; fx=-1; }
-	if(ty<0 && fy>=0) { ty = fy; fy=-1; }
+	m[n]=0;
+	if(n<2) return -1;
 
-    for(int i=0;k<0 && i<gc;i++)
+	if(m[0]=='O')		// castling
 		{
-		glist *o = &genml[i];
-
-		if( ((*o).k==1 && ((s[2]=='O'||s[2]=='0')&&(s[3]!='-'))) ||
-			((*o).k==2 && ((s[4]=='O'||s[4]=='0')&&(s[3]=='-'))) ||
-			((p == toUpper( B[(*o).f] )) &&
-			(fx<0 || fx==iX((*o).f)) &&
-			(fy<0 || fy==iY((*o).f)) &&
-			(tx<0 || tx==iX((*o).t)) &&
-			(ty<0 || ty==iY((*o).t))) ) k=i;
+		int side = 0;
+		if(n==2 && m[1]=='O') side=1;
+		if(n==3 && m[1]=='O' && m[2]=='O') side=2;
+		for(k=0;side>0 && k<gc;k++)
+			if(genml[k].k==side) return k;
+		return -1;
 		}
-    return k;
+
+	char piece=0, promo=0;
+	int i=0;
+	if(indexOfchar((char *)"KQRBNP",m[0])>=0) { piece=m[0]; i=1; }
+	if(n>2 && isDigit(m[n-2]) && indexOfchar((char *)"QRBNqrbn",m[n-1])>=0)
+		{ promo=toUpper(m[n-1]); n--; }
+
+	if(n-i<2 || n-i>4) return -1;
+	char tf=m[n-2], tr=m[n-1];		// destination square
+	if(tf<'a' || tf>'h' || tr<'1' || tr>'8') return -1;
+	int tx=tf-'a', ty=tr-'1', fx=-1, fy=-1;
+	for(;i<n-2;i++)					// optional starting file and rank
+		{
+		if(m[i]>='a' && m[i]<='h' && fx<0 && fy<0) fx=m[i]-'a';
+		else if(m[i]>='1' && m[i]<='8' && fy<0) fy=m[i]-'1';
+		else return -1;
+		}
+	if(piece==0 && (fx<0 || fy<0))	// no piece letter means pawn
+		{
+		piece='P';
+		if(fx<0) fx=tx;
+		}
+
+	int r=-1;
+	for(k=0;k<gc;k++)
+		{
+		glist *o = &genml[k];
+		if(piece!=0 && piece!=toUpper((*o).z)) continue;
+		if(fx>=0 && fx!=iX((*o).f)) continue;
+		if(fy>=0 && fy!=iY((*o).f)) continue;
+		if(tx!=iX((*o).t) || ty!=iY((*o).t)) continue;
+		if((*o).p!=0 ? (*o).p!=(promo!=0 ? promo : 'Q') : promo!=0) continue;
+		if(r>=0) return -1;			// ambiguous
+		r=k;
+		}
+    return r;
 	};
 
-	c1_chess() { /*setFEN( c1_chess_sFEN );*/ };	// on object creation
+	c1_chess() { clearBoard(); };	// on object creation
 
 	~c1_chess() {};	// on object deletion
 
@@ -797,14 +879,14 @@ public:
 void c1_samples() {
 
 	//buffers for printing, include stdio.h
-	char board[100], possible[256], fen[100], movesuci[2000], movespgn[2000];
+	char board[100], possible[2048], fen[128], movesuci[6000], movespgn[12000];
 	c1_chess B;
 	B.setFEN( c1_chess_sFEN );
 
 	//B.uciMoves( (char *)"e2e4 c7c5 g2g3 b7b6 g1f3 c8b7 f1g2 b8c6 e1g1 d7d6 g1h1 d8d7 a2a3 e8c8");
 	//B.uciMoves( (char *)"e2e4 a7a6 e4e5 f7f5 e5f6");
-	//B.uciMoves( "(char *)b2b3 a7a5 b3b4 a5b4 a2a3 b4a3 c1b2 a3b2 h2h3 b2a1n h3h4 a1b3");
-	//B.uciMoves( "(char *)g2g4 e7e5 f2f4 d8h4" );
+	//B.uciMoves( (char *)"b2b3 a7a5 b3b4 a5b4 a2a3 b4a3 c1b2 a3b2 h2h3 b2a1n h3h4 a1b3");
+	//B.uciMoves( (char *)"g2g4 e7e5 f2f4 d8h4" );
 
 	//B.uciMoves( (char *)"e2e4 c7c5 g2g3 b7b6 g1f3 c8b7 f1g2 b8c6");
 	B.uciMoves( (char *)"e2e4" );

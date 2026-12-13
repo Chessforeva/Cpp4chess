@@ -8,6 +8,7 @@
 
 c1_chess.exe - generates a .js file from .pgn,
  		and web-page with 2D chess browser version
+ 		AI reviewed dec.2026
 
 c1_large.exe - processes all .pgn files in folder
 

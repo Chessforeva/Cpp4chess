@@ -15,7 +15,8 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <malloc.h>
+#include <stdlib.h>
+#include <time.h>
 
 static char *c1_pgn_evPtr = "[Event \0",
 	*c1_pgn_hdr_event = "Event \0", *c1_pgn_hdr_date = "Date \0",
@@ -39,12 +40,9 @@ long c1_pgn_buffer_games_cnt = 200;
 		/* maximum games to parse and sort for this object (about 1 megaevent to sort by rounds),
 		200 is just fast without sorting */
 long c1_pgn_filereader_buffer_size = 64 * 1024;	// 64Kb per-one-reading from file
-long c1_pgn_avrg_positions_per_game = 200;		// average count of positions per game (+variants)
-long c1_pgn_avrg_header_buffer_size = 1 * 1024;	// 1Kb average buffer for header [Event,White,Black,...] data
-long c1_pgn_avrg_pgn_buffer_size = 5 * 1024;	// 5Kb average buffer for pgn data 1.e4..., also comments
+// all other buffers grow as needed
 long c1_pgn_file_size = 2 * 1024 * 1024;
 		/* 2Mb is buffer in memory to compose the html result, txt file is not limited */
-long c1_pgn_variants_cnt = 20;					// maximum variants in depth
 
 
 //--------Numeric Annotation Glyphs. Standard NAGs only
@@ -108,6 +106,25 @@ static const char *c1_pgn__ng[] = { "", "!", "?", "!!", "??", "speculative %17 (
 	// helping function
 int c1_getHx(char c) { return ( (c>='0' && c<='9') ? c-'0': ((c>='A' && c<='F') ? c-'A'+10 : -1 )); };
 
+	// memory allocation with check
+void *c1_alloc( void *p, size_t size )
+	{
+	void *q = realloc( p, size>0 ? size : 1 );
+	if(q==NULL) { printf("\nOut of memory.\n"); exit(1); }
+	return q;
+	}
+
+	// makes the buffer large enough for "need" elements
+template <class T> void c1_grow( T *&p, size_t &cap, size_t need )
+	{
+	if(need<=cap) return;
+	size_t n = (cap<1024 ? 1024 : cap);
+	while(n<need) n<<=1;
+	p = (T *)c1_alloc( p, n*sizeof(T) );
+	cap = n;
+	}
+
+
 void c1_getNAGdescr(int nag, char *outp)		// puts description for nag to buffer
 	{
 		char *p, *w, c;
@@ -164,6 +181,7 @@ void c1_encodedata( char *data, char *wrkbuf ) {     /* encode compressed html *
 				break;
 				}
 			}
+		if(c=='\\') c='/';		// backslash would break the javascript string
 		*(w++)=c;
 		}
 	};
@@ -241,10 +259,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 		Ttree *Tr;		// the main buffer for games
 		long tc;		// usage of buffer
-		char *Hb;		// the main buffer for headers and pgn
-		long hc;		// usage of buffer
-		char *Pb;		// the main buffer for pgns
-		long hpc;		// usage of buffer
+		size_t tcap;	// size of buffer
 
 		struct Gstru {	/* structure of game data */
 			long Ti;	// pointer to tree data (moves,variants)
@@ -271,11 +286,15 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		bool ucdsymb;	// use unicode symbols (longer)
 
 						// buffers where to compose
-		char *Bhtm, *Bht2, *Bht3, *Btbl, *Benc;
+		char *Bhtm, *Bht2, *Btbl, *Benc;
+		size_t hcap, pcap2, bcap, ecap;		// their sizes
+
+		long *Ob;		// IDs for the window.onload call
+		long oc;		// count of them
+		size_t ocap;
 
 		char *be;		// current end-pointer for this buffer
 		char *ptbe;		// where to write _pgn_Pt datas
-		char *pobe;		// ..
 		char *tbbe;		// for board outputs
 
 		int dist;		// distance for board table in html
@@ -296,6 +315,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 		Vstru *Vr;		// list of current variants being processed
 		int vc;			// count of current variants
+		size_t vcap;
 
 		struct Pstru {		/* structure of points for mouse clicks */
 			long idk;		// object ID number for html
@@ -308,11 +328,31 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		Pstru *Pt;		// points to enter in browsing
 		int pc;			// count of current point
 		long pc_total;	// total for file
+		size_t ptcap;
 
 		int rnDk;		// random number simply avoid html-bugs
 
+	/* growing of output buffers, keeps the pointers valid */
+	void needHtml( size_t n, char **mark ) {
+		size_t off = be - Bhtm, moff = (mark!=NULL ? *mark - Bhtm : 0);
+		c1_grow( Bhtm, hcap, off+n );
+		be = Bhtm + off;
+		if(mark!=NULL) *mark = Bhtm + moff;
+	};
+	void needTxt( size_t n ) {
+		size_t off = tbbe - Btbl;
+		c1_grow( Btbl, bcap, off+n );
+		tbbe = Btbl + off;
+	};
+	void needPt( size_t n ) {
+		size_t off = ptbe - Bht2;
+		c1_grow( Bht2, pcap2, off+n );
+		ptbe = Bht2 + off;
+	};
+
 		/*Some tree functions*/
 	long AddEmptySubTreeArray( long addto ) {
+		c1_grow( Tr, tcap, tc+1 );
 		Ttree *t = &Tr[tc];
 		(*t).k = (*t).N = (*t).sm = 0;
 		(*t).uci[0] = 0;
@@ -341,6 +381,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 
 	long AddElementToTreeArray( long addto ) {
+		c1_grow( Tr, tcap, tc+1 );
 		long i = GoLastElementTreeArray(addto);
 		Tr[i].T_next = tc;
 		Ttree *t = &Tr[tc];
@@ -352,9 +393,11 @@ class c1_pgn {			// ------------------start of c1_pgn class
 	/* for single game very simple usage */
 	void fromhist( c1_chess B ) {      /* generates tree from history */
 
-	int i=0,r=0,N=1;
+	int r=0;
+	if(gc>=c1_pgn_buffer_games_cnt) return;
+	G[gc].H = NULL; G[gc].pgn = NULL;
 	c1_chess B2;
-	B2.setFEN( c1_chess_sFEN );
+	B2.setFEN( B.sFEN0[0]!=0 ? B.sFEN0 : c1_chess_sFEN );
 	long j = AddEmptySubTreeArray(0);
 	G[gc].Ti = j;
 	Ttree *t = &Tr[j];
@@ -374,11 +417,10 @@ class c1_pgn {			// ------------------start of c1_pgn class
 			t = &Tr[j];
 			(*t).k = r;
 			B2.m2uci( h, (*t).uci );
-			(*t).N = N;
+			(*t).N = B2.moveNr();
 			(*t).sm = B2.sm;
 			(*t).pstruI = 0;
 			B2.mkmove(r);
-			if(B2.sm>0) N++;
 			}
 		}
 	gc++; 
@@ -387,7 +429,8 @@ class c1_pgn {			// ------------------start of c1_pgn class
 	void uciMoves( char *s, int gameNr ) {       /*tree to uci move list */
     
 	int k=0,i=0;
-	int gNr = (gameNr==NULL ? 0 : gameNr);
+	int gNr = gameNr;
+	s[0]=0;
 	long j = G[gNr].Ti;
 	Ttree *t = &Tr[j];
     for(j = (*t).T_next; j!=0;j = (*t).T_next)
@@ -399,14 +442,10 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		}
     };
 
-	void cutword( char *s, char *wrd ) {	// current word
-		char *p = wrd, *q = s, c=' ';
-		for(;c!=0;)
-			{
-			c = *(q++);
-			if(strchr( c1_pgn_ctwrd,c)!=NULL) c=0;
-			*(p++)=c;
-			}
+	void cutword( char *s, char *wrd ) {	// current word, max. 255 chars
+		int n=0;
+		for(;n<255 && s[n]!=0 && strchr(c1_pgn_ctwrd,s[n])==NULL; n++) wrd[n]=s[n];
+		wrd[n]=0;
 	};
 
 	void setPosAndMove( c1_chess *bo, Ttree To ) {  /* set FEN & move */
@@ -417,7 +456,8 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		else
 			{
 			(*bo).setFEN( Pt[ To.pstruI ].FEN );
-			(*bo).mkmove( To.k );
+			int k = (*bo).uci2I( To.uci );
+			if(k>=0) (*bo).mkmove( k );
 			}
         (*bo).moveGen();
     };
@@ -426,7 +466,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 		char *p = s;
 		sprintf(p,"<br>"); p+=strlen(p);
-		for(int l=0;l<vc;l++)
+		for(int l=0;l<vc && l<40;l++)
 			{
 			sprintf(p,"&nbsp;&nbsp;&nbsp;&nbsp;"); p+=strlen(p);
 			}
@@ -437,7 +477,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 	bool c_isAH( char c ) { return ( c>='a' && c<='h' ); }
 	char c_toUpper( char c ) { return ( (c<'a') ? c : c-'a'+'A' ); }
 
-	int moveTry(c1_chess B, char *mv) {      /* mv=notated move, tries to move */
+	int moveTry(c1_chess &B, char *mv) {      /* mv=notated move, tries to move */
     
 	char c=mv[0];
 	int ln = strlen(mv);
@@ -454,7 +494,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		{
 		c=mv[j++];
 		if(c=='O') s[k++]='0';
-		else if (c=='e' && s[j]=='p') j++;
+		else if (c=='e' && mv[j]=='p') j++;
 		else s[k++]=c;
 		if(c==0) break;
 		}
@@ -462,11 +502,9 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
     if(s[0]=='0' && s[1]=='-' && s[2]=='0')
 		{
+		int side = ((s[3]=='-' && s[4]=='0') ? 2 : 1);	// also "O-O+" and "O-O#"
 		for(k=0;k<B.gc;k++)
-			{
-			o = &B.genml[k];
-			if(((*o).k==1 && ln==3) || ((*o).k==2 && ln>4)) return k;
-			}
+			if(B.genml[k].k==side) return k;
 		return -1;   
 		}
 
@@ -566,11 +604,10 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		{
 		c = *p;
 		if(c==0) break;
-		else if(c<=13) *p = ' ';
+		else if(c>0 && c<=13) *p = ' ';		// keep utf-8 characters
 		}
 	p=pgn;
 
-	G[gc].H = NULL;
 	G[gc].srtd = false;
 
 	int q=0,f=0;
@@ -587,48 +624,43 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		else if(q==0 && c!=' ') break;
 		}
 
-	if(f==0) G[gc].H = NULL;
-	else
-		{
-		c = (*p);
-		(*p) = 0;
-		strcpy(&Hb[hc],wi);
-		(*p) = c;
-		G[gc].H = &Hb[hc];
-		hc+=(p-wi+1);
-		}
+	size_t hl = ((f!=0 && p>wi) ? p-wi : 0);
+	G[gc].H = (char *)c1_alloc( NULL, hl+1 );
+	if(hl>0) memcpy( G[gc].H, wi, hl );
+	G[gc].H[hl] = 0;
 
 	G[gc].rl = strlen( G[gc].H );		// before we split the string
 	char *p_round = getHeaderData( gc, c1_pgn_hdr_round, G[gc].rl );
 
-	G[gc].srnd = c1_chess::toUInt(p_round) << 10;
+	int rnd = c1_chess::toUInt(p_round);
+	if(rnd>1000000) rnd=1000000;
+	G[gc].srnd = rnd << 10;
 	for(z=p_round;;)
 		{
 		c = *(z++);
 		if(c==0) break;
 		if(c=='.' || c==',')
 			{
-			G[gc].srnd += c1_chess::toUInt(z);
+			int sub = c1_chess::toUInt(z);
+			G[gc].srnd += (sub>1023 ? 1023 : sub);
 			break;
 			}
 		}
 
 	int ln = G[gc].sl = strlen(p);
-	char *m = G[gc].pgn = &Pb[hpc];
-
-	strcpy( m, p );
-	hpc += ln;
+	G[gc].pgn = (char *)c1_alloc( NULL, ln+1 );
+	strcpy( G[gc].pgn, p );
 
 	};
-	
+
 
 	void SortGamesByRounds() {	// sorting by rounds, before parsing chess logic
-		long i,n=0,j;
+		long i,n=0,j=0;
 		for(;n<gc; )
 			{
 			if(fsort)
 				{
-				int r = 1<<14;
+				int r = 0x7fffffff;
 				for(i=0;i<gc;i++)
 					{
 					if(!G[i].srtd)
@@ -645,9 +677,11 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 	void ParsePgn( int gm )	{	// do the parsing
 
-	Vstru *v1;
+	Vstru *v1 = NULL;
 	vc = 0;
 	
+	needHtml( 8192 + 4*(size_t)G[gm].rl + G[gm].sl, NULL );
+	needTxt( 8192 + 4*(size_t)G[gm].rl );
 	sprintf(be, "<tr><td>"); be+=strlen(be);
 
 	canvCnt = 0;
@@ -659,7 +693,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 	long j = AddEmptySubTreeArray(0);
 	G[gm].Ti = j;
 
-	char *be_0 = &Bhtm[ strlen(Bhtm) ], *tbbe_0 = Btbl;
+	char *be_0 = be;		// start of this game
 
 	int q=0,f=0,Mn = 0,ff=1;
 	bool vf = false;
@@ -695,20 +729,23 @@ class c1_pgn {			// ------------------start of c1_pgn class
 	c1_chess B2;
 	startFEN = (strlen(p_FEN)>0 ? p_FEN : c1_chess_sFEN);
 	B2.setFEN( startFEN );
+	int start_sm = B2.sm;
 	ns = 0;
 
 	G[gm].idkN = rnDk + pc_total+pc;
 
-	char tabspaces[1024<<2], m[50], nags[254], fen[100];
+	char tabspaces[2048], m[50], nags[512], fen[128];
 
 	for(i=0;i<slen;i++, *(be)=0)
 		{
+		needHtml( 8192 + 64*(size_t)vc + slen, &be_0 );
+		needTxt( 4096 + (size_t)slen );
 		if((i & 0xf)==0)
 			{
-			cId = (strlen(be_0)/dist);
+			cId = ((be-be_0)/dist);
 			if((++cId)>canvCnt)
 				{
-				sprintf(be,"<canvas id=\"_pgn_D_%d%d",G[gm].idkN,cId); be+=strlen(be);
+				sprintf(be,"<canvas id=\"_pgn_D_%ld%d",G[gm].idkN,cId); be+=strlen(be);
 				sprintf(be,"\" width=\"%d\" height=\"%d\" style=\"float:%s\"></canvas>",
 					canvSize, canvSize, (cId&1 ? "left" : "right")); be+=strlen(be);
 				canvCnt=cId;
@@ -718,7 +755,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		if(strchr(c1_pgn_p1s,c)!=NULL) { *(be++)=c; continue; }
 		if(c=='<') { sprintf(be,"&lt;"); be+=strlen(be); continue; }
 		if(c=='>') { sprintf(be,"&gt;"); be+=strlen(be); continue; }
-		char t[50], th[50], tu[50];
+		char t[256], th[260], tu[128];
 		cutword( &p[i], t );
 		int t1=strlen(t);
 		sprintf(th," %s ",t);
@@ -758,6 +795,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
      
 			if(c=='{' || c=='(')
 				{
+				c1_grow( Vr, vcap, vc+1 );
 				Vr[vc].c = c;		// new variant
 				Vr[vc].i = i;
 				Vr[vc].Tv = j;
@@ -849,6 +887,10 @@ class c1_pgn {			// ------------------start of c1_pgn class
 									}
 									if(u>-99 && u<0)
 										{
+										if(Mn==ns && B2.sm==start_sm)	// variant of the very first move
+											{
+											B2.setFEN( startFEN );
+											}
 										j = j_pre;
 										}      // don't know which move                                    
 								}
@@ -882,12 +924,13 @@ class c1_pgn {			// ------------------start of c1_pgn class
 							B2.I2long(k,m);
 							B2.g2uci( &B2.genml[k], Tr[j].uci );
 							B2.getFEN( fen );
+							c1_grow( Pt, ptcap, pc+1 );
 							strcpy( Pt[pc].FEN, fen );
 							Tr[j].pstruI = pc;
 							Tr[j].k = k;
 							Tr[j].N = Mn;
 							Tr[j].sm = B2.sm;
-							Pt[pc].curmv = B2.mc;
+							Pt[pc].curmv = B2.mn0 + B2.mc;
 
 							B2.mkmove(k);
 							B2.moveGen();
@@ -929,7 +972,7 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 							move2unicode(ucdsymb, tu, t, (*h).m.z , (*h).m.k );
 
-							sprintf(be,"<div class=\"_pgn1\" id=\"_pI%d\" onclick=\"_pOc(%d)\">%s</div>",
+							sprintf(be,"<div class=\"_pgn1\" id=\"_pI%ld\" onclick=\"_pOc(%ld)\">%s</div>",
 								pTp, pTp, tu ); be+=strlen(be);
 
 							strcpy( Pt[pc].uci, Tr[j].uci );
@@ -956,32 +999,34 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		if((rf&2)>0)
 			{
 			B2.getFEN( fen );
-			if((rf&2)>0)
-				{
-				if(rf==2) sprintf(tbbe,"%s\n",fen); tbbe+=strlen(tbbe);
-				sprintf(tbbe,"%s\n\n\n", p_result); tbbe+=strlen(tbbe);
-				}
-			l2 = strlen(be_0);
+			needTxt( 1024 + strlen(p_result) );
+			if(rf==2) sprintf(tbbe,"%s\n",fen); tbbe+=strlen(tbbe);
+			sprintf(tbbe,"%s\n\n\n", p_result); tbbe+=strlen(tbbe);
 
-			fprintf(out,"%s", tbbe_0);		// simply flush txt file
-			tbbe = &tbbe_0[0];
+			if(out!=NULL) fprintf(out,"%s", Btbl);		// simply flush txt file
+			tbbe = Btbl;
 			*(tbbe)=0;
 
 			// this removes html datas, not needed
 			l2 = 0;
-			be=&be_0[l2];
+			be=be_0;
 			*(be)=0;
 			}
 		else
 			{
 			c1_elimspaces( be_0 );
-			c1_encodedata( be_0, Btbl );
-			sprintf(be_0,"%s>document.write(_c1_dcd('%s'));%s", c1_scrBegin, Btbl,  c1_scrEnd);
+			c1_grow( Benc, ecap, 2*strlen(be_0)+64 );
+			c1_encodedata( be_0, Benc );
+			be = be_0;
+			*(be) = 0;
+			needHtml( strlen(Benc)+256, &be_0 );
+			sprintf(be_0,"%s>document.write(_c1_dcd('%s'));%s", c1_scrBegin, Benc,  c1_scrEnd);
 			l2 = strlen(be_0);
 			be=&be_0[l2];
 			}
 
 		bLength += l2;
+		needHtml( 1024, NULL );
 		sprintf(be, "</td></tr>"); be+=strlen(be);
 		if( (bLength+1024)>c1_pgn_file_size ) tooLarge = true;
 
@@ -1030,110 +1075,123 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 	FILE *in,*out;		// file handlers
 
+	// parse all the collected games
+	void ParseCollected() {
+		long n;
+		SortGamesByRounds();
+		for(n=0; !tooLarge && n<gc; n++)
+			{
+			if((n & 0xf)==0) printf( ".");
+			ParsePgn( fsort ? Sort[n] : n );
+			}
+	};
+
 	// read and parse Pgn file (not limited in size)
 	void ReadParsePgnFile( char *fname, char *to_fname ) {
-		
-		size_t rd,i,n;
+
+		size_t rd, len=0, cap=0, i;
 		int l,k,f;
-		char *st=NULL, *at, *to, *v, *p, c, *q;
-		long count=0, c2=0;
-		char *b2 = &reader_buf[ c1_pgn_filereader_buffer_size ];
+		char *buf=NULL, *st, *at, *v, *p=NULL, c, *q;
+		long count=0;
+		bool eof=false, found=false;
+
+		c1_0();
+		pc_total = 0;
 
 		// empty output
 		be = Bhtm; (*be)=0;
 		ptbe = Bht2; (*ptbe)=0;
-		pobe = Bht3; (*pobe)=0;
 		tbbe = Btbl; (*tbbe)=0;
+		oc = 0;
+		out = NULL;
 
 		tooLarge = false;
 		bLength = 0;
 
+		needHtml( 8192 + strlen(to_fname) + 2*strlen(c1_domain), NULL );
 		sprintf(be, "<!doctype html><head>"); be+=strlen(be);
 		sprintf(be, "<meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">"); be+=strlen(be);
 		sprintf(be, "%s%s%s", c1_htmcss0, c1_domain, c1_htmcss1 ); be+=strlen(be);
 		v = to_fname;		// sets title for the htm-file
 		q = v;
 		l = strlen(v);
+		p = &v[l];
 		for(k=l-1,f=0; k>=0; k--)
 			{
 			c = v[k];
-			if(c=='/' || c=='\\') { q = &v[k+1]; if(f==0) p = &v[l]; break; }
-			if(c=='.') { p=&v[k]; f=1; }
+			if(c=='/' || c=='\\') { q = &v[k+1]; break; }
+			if(c=='.' && f==0) { p=&v[k]; f=1; }
 			}
-		if(k<0 && f==0) p = &v[l];
-		c = *(p); *(p)=0;
-		sprintf(be, "<title>%s</title>",q); be+=strlen(be);
-		*(p) = c;
+		sprintf(be, "<title>%.*s</title>", (int)(p-q), q); be+=strlen(be);	// do not modify the name
 
 		sprintf(be, "</head><body>"); be+=strlen(be);
 		sprintf(be, "%ssrc=\"%sc1_chess.js\">%s", c1_scrBegin, c1_domain, c1_scrEnd ); be+=strlen(be);
 		sprintf(be, "<table>"); be+=strlen(be);
 
+		needPt( 1024 );
 		sprintf(ptbe,"%s> _pgn_Pt=[];_c1_Pt_add(\"",c1_scrBegin ); ptbe+=strlen(ptbe);
-		out = (((rf&2)>0) ? fopen( to_fname, "wb" ) : NULL);
+
 		in = fopen( fname, "rb" );
-		if(in!=NULL)
+		if(in==NULL) { printf("Cannot open %s\n", fname); return; }
+		if((rf&2)>0)
 			{
-			for(;!tooLarge && !feof(in);)
+			out = fopen( to_fname, "wb" );
+			if(out==NULL) { printf("Cannot write %s\n", to_fname); fclose(in); return; }
+			}
+
+		while(!tooLarge && !eof)
+			{
+			c1_grow( buf, cap, len + c1_pgn_filereader_buffer_size + 1 );
+			rd = fread( buf+len, 1, c1_pgn_filereader_buffer_size, in );
+			eof = (rd < (size_t)c1_pgn_filereader_buffer_size);
+			for(i=len; i<len+rd; i++)
+				if(buf[i]==0) buf[i]=' ';		// replace 0th char, maybe unicode or mistake
+			len += rd;
+			buf[len]=0;
+
+			st = strstr( buf, c1_pgn_evPtr );
+			if(st==NULL)
 				{
-				rd = fread(b2,1, c1_pgn_filereader_buffer_size ,in);
-				b2[rd]=0;
-				for(;;)
+				if(!found && len>8)		// skip text before the first event
 					{
-					i=strlen(b2);
-					if(i>=rd) break;
-					b2[i]=' ';		// replace 0th char, maybe unicode or mistake
+					memmove( buf, buf+len-8, 9 );
+					len = 8;
 					}
-				b2[rd]=0;
-				if(st==NULL)
-					{
-					at = strstr(b2,c1_pgn_evPtr);		// first event
-					if(at==NULL) break;				// no events at all
-					st = (at++);
-					}
-				for(;!tooLarge;)
-					{
-					at = strstr(at,c1_pgn_evPtr);
-					if((at==NULL) && (!feof(in))) break;
-					if(at!=NULL) *(at)=0;
-					ParsePgn_prepare(st); gc++;
-					if(at!=NULL) *(at)='[';
-					count++; c2++;
-					if(c2==c1_pgn_buffer_games_cnt)
-						{
-							fsort = false;	// don't sort, long file
-							for(n=0;n<c2;n++)
-								{
-								if((n & 0xf)==0) printf( ".");
-								ParsePgn(n);
-								}
-							ptbeAddMousePointers();
-							pc_total += pc;
-							c1_0();	// clear all
-							printf( "%d\n", count );
-							c2 = 0;
-						}
-					if(at==NULL) break;
-					st = (at++);
-					}
-				to = &reader_buf[(c1_pgn_filereader_buffer_size-rd)+(st-b2)];
-				strcpy(to, st);
-				at = to;
-				st = (at++);
+				continue;
 				}
+			found = true;
+
+			while(!tooLarge)
+				{
+				at = strstr( st+1, c1_pgn_evPtr );
+				if(at==NULL && !eof) break;		// the game may continue
+				if(at!=NULL) *(at)=0;
+				ParsePgn_prepare(st); gc++;
+				if(at!=NULL) *(at)='[';
+				count++;
+				if(gc>=c1_pgn_buffer_games_cnt)
+					{
+					fsort = false;	// don't sort, long file
+					ParseCollected();
+					ptbeAddMousePointers();
+					pc_total += pc;
+					c1_0();	// clear all
+					printf( "%ld\n", count );
+					}
+				if(at==NULL) { st = buf+len; break; }
+				st = at;
+				}
+
+			len -= (st-buf);		// keep the rest for the next reading
+			memmove( buf, st, len+1 );
 			}
+		free(buf);
 
-		SortGamesByRounds();
-
-		for(n=0;n<c2;n++)
-			{
-			if((n & 0xf)==0) printf( ".");
-			ParsePgn( fsort ? Sort[n] : n );
-			}
-
-		printf( "%d\n", count );
-
+		ParseCollected();
+		printf( "%ld\n", count );
 		ptbeAddMousePointers();
+
+		needPt( 4096 + 24*(size_t)oc );
 		sprintf(ptbe,"i\");"); ptbe+=strlen(ptbe);
 
 		char Q[30]; Q[0]=0;
@@ -1142,25 +1200,38 @@ class c1_pgn {			// ------------------start of c1_pgn class
 			sprintf(Q,"%d",rnDk);
 			sprintf(ptbe,"_c1_ML(%s);",Q); ptbe+=strlen(ptbe);
 			}
-		sprintf(ptbe,"function OnWinLd%s(){_c1_Pt_OnLd([%s])}",Q,(++pobe)); ptbe+=strlen(ptbe);
+		sprintf(ptbe,"function OnWinLd%s(){_c1_Pt_OnLd([",Q); ptbe+=strlen(ptbe);
+		for(long n=oc-1;n>=0;n--)
+			{
+			sprintf(ptbe,"%ld%s", Ob[n], (n>0 ? "," : "")); ptbe+=strlen(ptbe);
+			}
+		sprintf(ptbe,"])}"); ptbe+=strlen(ptbe);
 		sprintf(ptbe,"var oOnLd%s=window.onload;if(typeof(window.onload)==\"function\") ",Q); ptbe+=strlen(ptbe);
         sprintf(ptbe,"window.onload=function(){if(oOnLd%s) oOnLd%s();OnWinLd%s()};",Q,Q,Q); ptbe+=strlen(ptbe);
 		sprintf(ptbe,"else window.onload=function(){OnWinLd%s()}%s",Q, c1_scrEnd ); ptbe+=strlen(ptbe);
+
+		needHtml( strlen(Bht2) + 1024, NULL );
 		sprintf(be, "</table>%s", Bht2); be+=strlen(be);
 		sprintf(be, "</body></html>"); be+=strlen(be);
 
 		if(tooLarge)
-			{ sprintf(Bhtm, "<html><body>Result too large for %dMb buffer. Increase /L=Mbytes option.</body></html>",
+			{ sprintf(Bhtm, "<html><body>Result too large for %ldMb buffer. Increase /L=Mbytes option.</body></html>",
 				c1_pgn_file_size>>20) ; }
 
-		if(in!=NULL) fclose(in);
-		if(out==NULL) out = fopen( to_fname, "wb" );
-		if(out!=NULL && ((rf&2)==0)) fprintf(out,"%s", Bhtm );
+		fclose(in);
+		if((rf&2)==0)
+			{
+			out = fopen( to_fname, "wb" );
+			if(out==NULL) printf("Cannot write %s\n", to_fname);
+			else fprintf(out,"%s", Bhtm );
+			}
 		if(out!=NULL) fclose(out);
+		out = NULL;
 	};
 
 	void ptbeAddMousePointers() {
-		int k,u=0,q;
+		long k;
+		int u=0;
 		for(k=0;k<pc;k++)
 			{
 				Pstru *p = &Pt[k];
@@ -1168,14 +1239,14 @@ class c1_pgn {			// ------------------start of c1_pgn class
 				if(vf==0 && k>0)
 					if(Pt[k-1].v<(*p).v) vf=1;
 
-				sprintf(ptbe,"i%dv%du%sz",(*p).idk, (*p).v, (*p).uci); ptbe+=strlen(ptbe);
+				needPt( 512 );
+				sprintf(ptbe,"i%ldv%du%sz",(*p).idk, (*p).v, (*p).uci); ptbe+=strlen(ptbe);
 
 				long pTp = rnDk + pc_total+k;
 				if(pTp == (*p).idk)
 					{
-					char m[20];
-					sprintf(m,",%d", pTp);
-					for(q=strlen(m)-1;q>=0;q--) *(--pobe) = m[q];
+					c1_grow( Ob, ocap, oc+1 );
+					Ob[oc++] = pTp;
 					vf=1;
 					}
 				if(vf>0 || ((*p).curmv % 10 == 0))
@@ -1198,12 +1269,23 @@ class c1_pgn {			// ------------------start of c1_pgn class
 					u=0;
 					sprintf(ptbe,"i\");_c1_Pt_add(\""); ptbe+=strlen(ptbe);
 				}
+			*(ptbe)=0;
 		}
 
 	};
 
+	void freeGames() {
+		for(long n=0;n<gc;n++)
+			{
+			free(G[n].H); G[n].H=NULL;
+			free(G[n].pgn); G[n].pgn=NULL;
+			}
+		gc = 0;
+	};
+
 	void c1_0() { 		// sets counters to 0
-		tc = 0; gc = 0; hc = 0; hpc = 0; vc = 0; pc = 0; AddEmptySubTreeArray(0);
+		freeGames();
+		tc = 0; vc = 0; pc = 0; AddEmptySubTreeArray(0);
 	};
 
 	c1_pgn()
@@ -1215,23 +1297,31 @@ class c1_pgn {			// ------------------start of c1_pgn class
 		if(userGamesCnt>0) c1_pgn_buffer_games_cnt = userGamesCnt;
 		if(userFileLimitSize>0) c1_pgn_file_size = userFileLimitSize;
 		if(userNoDomainOption) c1_domain[0]=0;	// no domain
-		if(userSafe4multiPosts) rnDk = rand()*999999;
+		if(userSafe4multiPosts)
+			{
+			srand( (unsigned)time(NULL) ^ (unsigned)clock() );
+			rnDk = 1 + (int)((((long)rand()<<15) + rand()) % 999999);
+			}
 		/* ------- */
 
 
 		// memory allocation
-		G = (Gstru *) malloc( sizeof(Gstru) * (c1_pgn_buffer_games_cnt+1));
-		Sort = (long *) malloc( sizeof(long) * (c1_pgn_buffer_games_cnt+1));
-		Tr = (Ttree *) malloc( sizeof(Ttree) * c1_pgn_buffer_games_cnt * (c1_pgn_avrg_positions_per_game+1));
-		Hb = (char *) malloc( (c1_pgn_buffer_games_cnt+1) * c1_pgn_avrg_header_buffer_size );
-		Pb = (char *) malloc( (c1_pgn_buffer_games_cnt+1) * c1_pgn_avrg_pgn_buffer_size );
-		Vr = (Vstru *) malloc( sizeof(Vstru) * (c1_pgn_variants_cnt+1));
-		reader_buf = (char *) malloc( (c1_pgn_filereader_buffer_size+1)<<1 );	// buffer 2x;
-		Bhtm = (char *) malloc( c1_pgn_file_size*3 );
-		Bht2 = &Bhtm[ c1_pgn_file_size ];	// some space ahead
-		Bht3 = &Bht2[ c1_pgn_file_size-2 ];
-		Btbl = &Bhtm[ c1_pgn_file_size<<1 ];
-		Pt = (Pstru *) malloc( sizeof(Pstru) * c1_pgn_buffer_games_cnt * (c1_pgn_avrg_positions_per_game+1));
+		G = (Gstru *) c1_alloc( NULL, sizeof(Gstru) * (c1_pgn_buffer_games_cnt+1));
+		Sort = (long *) c1_alloc( NULL, sizeof(long) * (c1_pgn_buffer_games_cnt+1));
+		Tr = NULL; Vr = NULL; Pt = NULL; Ob = NULL;
+		Bhtm = NULL; Bht2 = NULL; Btbl = NULL; Benc = NULL;
+		tcap = vcap = ptcap = ocap = hcap = pcap2 = bcap = ecap = 0;
+		c1_grow( Tr, tcap, 1024 );
+		c1_grow( Vr, vcap, 64 );
+		c1_grow( Pt, ptcap, 1024 );
+		c1_grow( Bhtm, hcap, 65536 );
+		c1_grow( Bht2, pcap2, 65536 );
+		c1_grow( Btbl, bcap, 65536 );
+		c1_grow( Benc, ecap, 65536 );
+		Bhtm[0]=0; Bht2[0]=0; Btbl[0]=0;
+		be = Bhtm; ptbe = Bht2; tbbe = Btbl;
+		in = NULL; out = NULL;
+		gc = 0; oc = 0;
 		c1_0();
 		pc_total = 0;
 		dist = 8000;	// canvas after each 8k characters 
@@ -1246,12 +1336,14 @@ class c1_pgn {			// ------------------start of c1_pgn class
 
 	~c1_pgn()
 	{
+		freeGames();
 		free(Pt);
+		free(Ob);
 		free(Bhtm);
-		free(reader_buf);
+		free(Bht2);
+		free(Btbl);
+		free(Benc);
 		free(Vr);
-		free(Pb);
-		free(Hb);
 		free(Tr);
 		free(Sort);
 		free(G);
@@ -1265,10 +1357,10 @@ void c1_pgn_samples() {
 	// 1.single game functions
 	c1_chess B;
 	B.setFEN( c1_chess_sFEN );
-	B.uciMoves( "e2e4 a7a6 e4e5 f7f5 e5f6");
+	B.uciMoves( (char *)"e2e4 a7a6 e4e5 f7f5 e5f6");
 	c1_pgn P1;
 	P1.fromhist(B);			// to tree
-	char ucimoves[100];
+	char ucimoves[6000];
 	P1.uciMoves(ucimoves,0);	// from tree
 	printf( "Uci moves:\n%s\n", ucimoves );
 
