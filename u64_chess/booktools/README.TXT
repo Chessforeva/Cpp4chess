@@ -2,7 +2,7 @@ These sources were used to make a chess polyglot book from
   https://www.computerchess.org.uk/ccrl/402.archive/games.html
 
 As result a .bin-file:
-  http://chessforeva.surge.sh/chessbook/ccrl402_pack.htm
+  https://chessforeva.surge.sh/chessbook/ccrl402_pack.htm
 
 
 Toolchain:
