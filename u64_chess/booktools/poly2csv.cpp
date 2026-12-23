@@ -81,26 +81,28 @@ void traverseBook(ofstream& csv, string moveHistory) {
         getUciStr(entry.move, bookUci);
 
         // Verify legality of the book move
-        bool isLegal = false;
-        for (int i = 0; i < moveCount; i++) {
-            U8* p = mlist + (1 + (i << 2));
-            U8 ty = *(p);
-            U8 sq1 = *(p + 1);
-            U8 sq2 = *(p + 2);
-            U8 fl = *(p + 3);
-            U8 prom = ((fl & 2) ? pieces[8 + ((fl >> 2) & 3)] : 0 );
-            char legalUci[8];
-            legalUci[0] = ((sq1 & 7) + 'a');
-            legalUci[1] = ((sq1 >> 3) + '1');
-            legalUci[2] = ((sq2 & 7) + 'a');
-            legalUci[3] = ((sq2 >> 3) + '1');
-            legalUci[4] = prom;
-            legalUci[5] = 0;
-            
-            if (strcmp(bookUci, legalUci) == 0) {
-                isLegal = true;
-                break;
+        auto isIn = [&](const char* uci) {
+            for (int i = 0; i < moveCount; i++) {
+                U8* p = mlist + (1 + (i << 2));
+                U8 sq1 = p[1], sq2 = p[2], fl = p[3];
+                char legalUci[8] = {
+                    char((sq1 & 7) + 'a'), char((sq1 >> 3) + '1'),
+                    char((sq2 & 7) + 'a'), char((sq2 >> 3) + '1'),
+                    char((fl & 2) ? pieces[8 + ((fl >> 2) & 3)] : 0), 0 };
+                if (strcmp(uci, legalUci) == 0) return true;
             }
+            return false;
+        };
+
+        bool isLegal = isIn(bookUci);
+        if (!isLegal) {   // Polyglot castling is stored as "king takes own rook"
+            const char* from[] = { "e1h1", "e1a1", "e8h8", "e8a8" };
+            const char* to[]   = { "e1g1", "e1c1", "e8g8", "e8c8" };
+            for (int k = 0; k < 4; k++)
+                if (strcmp(bookUci, from[k]) == 0 && isIn(to[k])) {
+                    strcpy(bookUci, to[k]);
+                    isLegal = true;
+                }
         }
 
         if (isLegal) {
