@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <iomanip>
 #include <cstring>
+#include <deque>
+#include <unordered_set>
 #include "u64_chess.h"
 #include "u64_polyglot.h"
 
@@ -98,6 +100,71 @@ U64 swap64(U64 v) {
 
 unsigned short swap16(unsigned short v) { return (v << 8) | (v >> 8); }
 
+// Board snapshot for the reachability search
+struct Pos {
+    U64 p[14], enpsq, castles;
+    U8 tomove;
+};
+
+Pos savePos() {
+    Pos s;
+    for (int i = 0; i < 14; i++) s.p[i] = PIECES[i] ? *PIECES[i] : 0;
+    s.enpsq = ENPSQ; s.castles = CASTLES; s.tomove = ToMove;
+    return s;
+}
+
+void loadPos(const Pos& s) {
+    for (int i = 0; i < 14; i++) if (PIECES[i]) *PIECES[i] = s.p[i];
+    ENPSQ = s.enpsq; CASTLES = s.castles; ToMove = s.tomove;
+    undo_p = undobuffer;
+}
+
+// Makes a book move on the board; castling is stored as "e1h1" and so on
+bool bookMove(unsigned int packed) {
+    char m[8];
+    unpack_move(packed, m);
+    if (uciMove(m)) return true;
+    // not a normal move here, so it must be castling: back to "e1g1" style
+    if (strcmp(m, "e1h1") && strcmp(m, "e1a1") && strcmp(m, "e8h8") && strcmp(m, "e8a8")) return false;
+    m[2] = (m[2] == 'h') ? 'g' : 'c';
+    return uciMove(m) != 0;
+}
+
+// Keeps only positions reachable from the start through the book moves.
+// The table must be sorted by key.
+void removeUnreachable(vector<MoveData>& table) {
+    vector<char> keep(table.size(), 0);
+    unordered_set<U64> seen;
+    deque<Pos> queue;
+
+    SetStartPos();
+    seen.insert(getPolyglotKey());
+    queue.push_back(savePos());
+
+    while (!queue.empty()) {
+        Pos cur = queue.front();
+        queue.pop_front();
+
+        loadPos(cur);
+        U64 key = getPolyglotKey();
+        auto it = lower_bound(table.begin(), table.end(), key,
+            [](const MoveData& e, U64 k) { return e.key < k; });
+
+        for (; it != table.end() && it->key == key; ++it) {
+            keep[it - table.begin()] = 1;
+            loadPos(cur);
+            if (bookMove(it->movePacked) && seen.insert(getPolyglotKey()).second)
+                queue.push_back(savePos());
+        }
+    }
+
+    size_t n = 0;
+    for (size_t i = 0; i < table.size(); i++)
+        if (keep[i]) table[n++] = table[i];
+    cout << table.size() - n << " unreachable entries removed." << endl;
+    table.resize(n);
+}
+
 int main(int argc, char* argv[]) {
     string ucifile, out_base;
     int min_occ = 1;
@@ -136,6 +203,9 @@ int main(int argc, char* argv[]) {
 
             U64 key = getPolyglotKey();
             if (!uciMove((char*)mStr.c_str())) break;
+
+            // Polyglot castling is "king takes own rook": e1g1->e1h1, e1c1->e1a1, e8g8->e8h8, e8c8->e8a8
+            if (mg_uci_po[3] & 32) mStr[2] = (mStr[2] == 'g') ? 'h' : 'a';
 
             int mvcount = mg_uci_list[0];
             unsigned int pMove = pack_move(mStr.c_str());
@@ -179,6 +249,7 @@ int main(int argc, char* argv[]) {
     }
 
     sort(finalTable.begin(), finalTable.end());
+    removeUnreachable(finalTable);
     cout << finalTable.size() << " positions sorted." << endl;
 
     cout << "Recalculating and writing." << endl;

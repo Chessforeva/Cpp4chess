@@ -12,7 +12,6 @@ Toolchain:
 2.  pgn2uci.exe elo2400.pgn ucis.txt
 
 3.  ucitxt_polyglot.exe ucifile=ucis.txt out=ccrl402_pack min_occ=3 
-     (there is an intended glitch for castling moves: it writes "e1g1" instead of old "e1h1")
 
 
 Someday may be needed...
@@ -22,4 +21,5 @@ Someday may be needed...
 The poly2csv tool is for .bin polyglot books to extract them to usable text file.
 
 
-jan.2026
+jan.2026,
+dec.2026 Claude fixed some bugs, the book is updated
